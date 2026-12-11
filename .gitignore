@@ -1,0 +1,7 @@
+/config.local.ini
+/.env
+/var/
+/vendor/
+*.log
+*.bak
+*.bak[0-9]
