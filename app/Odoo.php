@@ -84,7 +84,7 @@ final class Odoo
     }
 
     /** Run independent reads together; never use this for RPC writes. */
-    public function readTogether(array $calls): array
+    public function readTogether(array $calls, array $optional = []): array
     {
         $multi = $this->multi ??= curl_multi_init();
         $pending = [];
@@ -103,19 +103,18 @@ final class Odoo
                 $pending[$key] = [$curl, $id];
             }
 
-            do {
-                $status = curl_multi_exec($multi, $running);
-                if ($status !== CURLM_OK) {
-                    throw new OdooError('network', 'Service Odoo temporairement indisponible.');
-                }
-                if ($running && curl_multi_select($multi, 1.0) === -1) {
-                    usleep(10000);
-                }
-            } while ($running);
+            $this->runMulti($multi);
             $results = [];
             foreach ($pending as $key => [$curl, $id]) {
-                $results[$key] = $this->decodeResponse($id, curl_multi_getcontent($curl),
-                    (int) curl_getinfo($curl, CURLINFO_RESPONSE_CODE));
+                try {
+                    $results[$key] = $this->decodeResponse($id, curl_multi_getcontent($curl),
+                        (int) curl_getinfo($curl, CURLINFO_RESPONSE_CODE));
+                } catch (OdooError $error) {
+                    if (!in_array($key, $optional, true) || !in_array($error->kind, ['access', 'rpc'], true)) {
+                        throw $error;
+                    }
+                    $results[$key] = null;
+                }
             }
             return $results;
         } finally {
@@ -123,6 +122,19 @@ final class Odoo
                 curl_multi_remove_handle($multi, $curl);
             }
         }
+    }
+
+    private function runMulti(\CurlMultiHandle $multi): void
+    {
+        do {
+            $status = curl_multi_exec($multi, $running);
+            if ($status !== CURLM_OK) {
+                throw new OdooError('network', 'Service Odoo temporairement indisponible.');
+            }
+            if ($running && curl_multi_select($multi, 1.0) === -1) {
+                usleep(10000);
+            }
+        } while ($running);
     }
 
     private function objectArguments(string $model, string $method, array $arguments, array $options): array
@@ -173,7 +185,17 @@ final class Odoo
     {
         $curl = $this->connection ??= curl_init($this->url . '/jsonrpc');
         $id = $this->configureRequest($curl, $service, $method, $args);
-        return $this->decodeResponse($id, curl_exec($curl), (int) curl_getinfo($curl, CURLINFO_RESPONSE_CODE));
+        $multi = $this->multi ??= curl_multi_init();
+        if (curl_multi_add_handle($multi, $curl) !== CURLM_OK) {
+            throw new OdooError('network', 'Service Odoo temporairement indisponible.');
+        }
+        try {
+            $this->runMulti($multi);
+            return $this->decodeResponse($id, curl_multi_getcontent($curl),
+                (int) curl_getinfo($curl, CURLINFO_RESPONSE_CODE));
+        } finally {
+            curl_multi_remove_handle($multi, $curl);
+        }
     }
 
     private function configureRequest(\CurlHandle $curl, string $service, string $method, array $args): string

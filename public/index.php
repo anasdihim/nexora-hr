@@ -84,8 +84,7 @@ try {
             redirect('login');
         }
         $rpc = Odoo::fromEnvironment();
-        $version = $rpc->version();
-        $connection = 'online';
+        // The form is local; the actual sign-in still verifies Odoo and credentials.
         $data['configured'] = $rpc->configured();
     } else {
         $_SESSION['auth']['last'] = time();
@@ -105,9 +104,11 @@ try {
             redirect('dashboard');
         }
 
-        if ($page !== 'preview') {
+        $parallelPermissions = $method !== 'POST' && in_array($page, ['dashboard', 'leaves', 'expenses', 'allocations', 'profile'], true);
+        if ($page !== 'preview' && !$parallelPermissions) {
             $permissions = $hr->permissions();
         }
+        $navigationReads = $parallelPermissions ? $hr->permissionReads() : [];
         if ($method === 'POST') {
             switch ($action) {
                 case 'preview':
@@ -201,25 +202,57 @@ try {
 
         switch ($page) {
             case 'dashboard':
-                $data += $hr->dashboard($month);
-                calendarData($hr, $month, $data);
+                $reads = $hr->dashboardReads($month) + calendarReads($hr, $month);
+                $initial = $hr->rpc->readTogether($reads + $navigationReads, ['calEmployee']);
+                if ($parallelPermissions) {
+                    $permissions = Hr::permissionValues($initial);
+                }
+                $data += $hr->dashboard($month, $initial);
+                calendarData($hr, $month, $data, $initial);
                 break;
             case 'leaves':
             case 'expenses':
             case 'allocations':
-                listPage($hr, $page, $hr->domain($page, $filter, true), $filter, $data);
+                $domain = $hr->domain($page, $filter, true);
+                $first = max(1, (int) field($filter, 'n', '1')) === 1;
+                $reads = $first ? $hr->firstPageReads($page, $domain, field($filter, 'sort')) :
+                    ['total' => [Hr::MODELS[$page], 'search_count', [$domain], []]];
                 if ($page === 'leaves') {
-                    calendarData($hr, $month, $data);
+                    $reads += calendarReads($hr, $month);
+                } elseif ($page === 'expenses') {
+                    $reads['expenseCategories'] = $hr->categoryRead();
+                }
+                $initial = $hr->rpc->readTogether($reads + $navigationReads, ['calEmployee']);
+                if ($parallelPermissions) {
+                    $permissions = Hr::permissionValues($initial);
+                }
+                listPage($hr, $page, $domain, $filter, $data, $initial);
+                if ($page === 'leaves') {
+                    calendarData($hr, $month, $data, $initial);
                 }
                 if (in_array($page, ['leaves', 'allocations'], true) && field($_GET, 'new') === '1') {
                     $data['types'] = $hr->leaveTypes($page === 'allocations');
                 }
                 if ($page === 'expenses') {
-                    $data['categories'] = $hr->categories();
+                    $data['categories'] = $initial['expenseCategories'];
+                    if (count($data['categories']) === 250) {
+                        $lastCategory = end($data['categories']);
+                        array_push($data['categories'], ...$hr->rpc->all('product.product',
+                            [['can_be_expensed', '=', true], ['id', '>', (int) $lastCategory['id']]],
+                            ['name', 'display_name', 'standard_price']));
+                    }
                 }
                 break;
             case 'profile':
-                $data['profile'] = $hr->profile();
+                $reads = $navigationReads;
+                if ($hr->employee) {
+                    $reads['profile'] = $hr->profileRead();
+                }
+                $initial = $hr->rpc->readTogether($reads);
+                if ($parallelPermissions) {
+                    $permissions = Hr::permissionValues($initial);
+                }
+                $data['profile'] = $initial['profile'][0] ?? [];
                 break;
             case 'search':
                 $data['query'] = trim(field($_GET, 'q'));
@@ -232,8 +265,7 @@ try {
                 break;
             case 'expense':
                 $id = idInput(field($_GET, 'id'));
-                $data['expense'] = $hr->expense($id);
-                $data['files'] = $hr->attachments($id);
+                $data += $hr->expenseDetails($id);
                 break;
             case 'attachment':
                 $files = $hr->attachments(idInput(field($_GET, 'expense')), idInput(field($_GET, 'id')));
@@ -316,11 +348,16 @@ if ($method === 'POST' && $error && $auth && in_array($page, ['leaves', 'expense
 }
 render($view, $hr, $permissions, $data, $filter, $month, $connection, $version, $unread, $error, $flash);
 
-function listPage(Hr $hr, string $kind, array $domain, array $filter, array &$data): void
+function listPage(Hr $hr, string $kind, array $domain, array $filter, array &$data, ?array $initial = null): void
 {
     $requested = max(1, (int) field($filter, 'n', '1'));
     $sort = field($filter, 'sort');
-    if ($requested === 1) {
+    if ($initial !== null) {
+        $data['total'] = (int) $initial['total'];
+        if ($requested === 1) {
+            $data['rows'] = $hr->withLeaveTypeAlias($initial['rows']);
+        }
+    } elseif ($requested === 1) {
         [$data['total'], $data['rows']] = $hr->firstPage($kind, $domain, $sort);
     } else {
         $data['total'] = $hr->rpc->count(Hr::MODELS[$kind], $domain);
@@ -332,28 +369,35 @@ function listPage(Hr $hr, string $kind, array $domain, array $filter, array &$da
     }
 }
 
-function calendarData(Hr $hr, DateTimeImmutable $month, array &$data): void
+function calendarDomain(Hr $hr, DateTimeImmutable $month): array
 {
-    $domain = [...$hr->personalDomain(), ['state', '=', 'validate'],
+    return [...$hr->personalDomain(), ['state', '=', 'validate'],
         ['request_date_from', '<', $month->modify('+1 month')->format('Y-m-d')],
         ['request_date_to', '>=', $month->format('Y-m-d')],
     ];
+}
+
+function calendarReads(Hr $hr, DateTimeImmutable $month): array
+{
+    return [
+        'calBalance' => $hr->balanceRead(new DateTimeImmutable('today')),
+        'calLeaves' => ['hr.leave', 'search_read', [calendarDomain($hr, $month)], [
+            'fields' => $hr->leaveFields(['request_date_from', 'request_date_to', 'holiday_status_id']),
+            'order' => 'id asc', 'limit' => 250,
+        ]],
+        'calEmployee' => $hr->calendarRead(),
+    ];
+}
+
+function calendarData(Hr $hr, DateTimeImmutable $month, array &$data, array $initial): void
+{
+    $data['balances'] = $initial['calBalance'];
+    $rows = $initial['calLeaves'];
+    $employees = $initial['calEmployee'];
+    $domain = calendarDomain($hr, $month);
     $fields = $hr->leaveFields(['request_date_from', 'request_date_to', 'holiday_status_id']);
-    // Keep balance, leave events and the employee calendar lookup on one network round.
-    try {
-        [$data['balances'], $rows, $employees] = $hr->rpc->readTogether([
-            $hr->balanceRead(new DateTimeImmutable('today')),
-            ['hr.leave', 'search_read', [$domain], ['fields' => $fields, 'order' => 'id asc', 'limit' => 250]],
-            $hr->calendarRead(),
-        ]);
-    } catch (OdooError $error) {
-        if (!in_array($error->kind, ['access', 'rpc'], true)) {
-            throw $error;
-        }
-        // Preserve the existing calendar permissions fallback; required reads still fail normally.
-        $data['balances'] = $hr->balances(new DateTimeImmutable('today'));
-        $rows = $hr->rpc->all('hr.leave', $domain, $fields);
-        $employees = null;
+    if ($employees === null) {
+        $data['holidaysUnavailable'] = true;
     }
     if (count($rows) === 250) {
         $last = end($rows);
@@ -361,7 +405,9 @@ function calendarData(Hr $hr, DateTimeImmutable $month, array &$data): void
     }
     $data['calendar'] = $hr->withLeaveTypeAlias($rows);
     try {
-        $data['holidays'] = $hr->holidays($month, $employees);
+        if ($employees !== null) {
+            $data['holidays'] = $hr->holidays($month, $employees);
+        }
     } catch (OdooError $error) {
         if (!in_array($error->kind, ['access', 'rpc'], true)) {
             throw $error;

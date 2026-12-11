@@ -210,3 +210,19 @@
 .sakura .request-panel input::file-selector-button { border:0; background:var(--accent-soft); color:var(--accent-strong); padding:7px; border-radius:6px; font:inherit; cursor:pointer; }
 @media (max-width:900px) { .sakura .leave-composition { grid-template-columns:minmax(160px,.7fr) minmax(220px,1fr); } .sakura .leave-composition .sakura-upcoming { grid-column:1/-1; } }
 @media (max-width:640px) { .sakura .leave-composition { grid-template-columns:minmax(0,1fr); } .sakura .page-heading { flex-wrap:wrap; } .sakura .sakura-heading-action { margin-left:0; } }
+
+/* Temporary layout only; removed when fresh Odoo content arrives. */
+.route-placeholder { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:1rem; }
+.route-skeleton { min-height:9rem; padding:1.25rem; }
+.route-skeleton::before,.route-skeleton::after {
+    content:""; display:block; border-radius:999px; height:.75rem;
+    background:currentColor; opacity:.12; width:65%;
+}
+.route-skeleton::after { margin-top:.85rem; width:40%; opacity:.08; }
+@media (max-width:640px) { .route-placeholder {grid-template-columns:1fr;} .route-skeleton {min-height:5rem;} }
+.route-snapshot-note {
+    margin:0 0 1rem; padding:.55rem .78rem; border:1px solid currentColor; border-radius:.65rem;
+    font-size:.86rem; font-weight:600;
+}
+[data-snapshot] button:disabled { cursor:wait; opacity:.65; }
+[data-snapshot] a:not([href]) { pointer-events:none; }

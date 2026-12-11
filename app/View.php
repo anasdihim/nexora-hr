@@ -74,8 +74,8 @@ function render(string $page, ?Hr $hr, array $permissions, array $data, array $f
     <title><?= h($page === 'login' ? 'Connexion' : $title) ?> · Nexora HR</title>
     <script src="assets/theme.js"></script>
     <link rel="stylesheet" href="assets/app.css">
-    <link rel="stylesheet" href="assets/sakura.css?v=2">
-    <script defer src="assets/app.js"></script>
+    <link rel="stylesheet" href="assets/sakura.css?v=5">
+    <script defer src="assets/app.js?v=6"></script>
 </head>
 <body class="sakura <?= $page === 'login' ? 'login-page' : '' ?>" data-page="<?= h($page) ?>">
 <?php if ($page === 'login'): ?>
@@ -97,7 +97,7 @@ function render(string $page, ?Hr $hr, array $permissions, array $data, array $f
                 <div class="brand"><?= brand() ?></div><span class="sakura-kicker">SAKURA EDITION</span><h2>Bienvenue chez Nexora HR</h2>
                 <p>Connectez-vous à votre espace employé avec vos identifiants Odoo.</p>
                 <?php alerts($error, $flash); ?>
-                <?php if (isset($data['configured']) && !$data['configured']): ?><p class="alert info">Le serveur répond. Renseignez la base Odoo dans la configuration du portail.</p><?php endif; ?>
+                <?php if (isset($data['configured']) && !$data['configured']): ?><p class="alert info">Renseignez la base Odoo dans la configuration du portail.</p><?php endif; ?>
                 <?= csrfField() ?><input type="hidden" name="action" value="login">
                 <label>Identifiant Odoo<input name="login" autocomplete="username" required maxlength="200" value="<?= h(field($_POST, 'login')) ?>"></label>
                 <label>Mot de passe ou clé API<input type="password" name="credential" autocomplete="current-password" required maxlength="512"></label>
@@ -106,6 +106,14 @@ function render(string $page, ?Hr $hr, array $permissions, array $data, array $f
         </section>
     </main>
 <?php else: ?>
+    <template id="route-placeholder">
+        <header class="page-heading"><div class="sakura-heading-copy"><h1></h1><p role="status"></p></div></header>
+        <div class="route-placeholder" aria-hidden="true">
+            <div class="panel route-skeleton"></div>
+            <div class="panel route-skeleton"></div>
+            <div class="panel route-skeleton"></div>
+        </div>
+    </template>
     <a class="skip" href="#content">Aller au contenu</a>
     <div class="app-shell">
         <header class="topbar sakura-header">

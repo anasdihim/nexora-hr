@@ -82,22 +82,31 @@ final class Hr
 
     public function permissions(): array
     {
-        $groups = [
-            'requests' => 'hr_holidays.group_hr_holidays_responsible',
-            'expenses' => 'hr_expense.group_hr_expense_team_approver',
-            'people' => 'hr.group_hr_user',
-        ];
-        $calls = array_map(fn(string $group): array => ['res.users', 'has_group', [[$this->uid], $group], []], $groups);
-        return array_map(static fn($allowed): bool => (bool) $allowed, $this->rpc->readTogether($calls));
+        return self::permissionValues($this->rpc->readTogether($this->permissionReads()));
     }
 
-    public function profile(): array
+    public function permissionReads(): array
     {
-        if (!$this->employee) {
-            return [];
-        }
-        return $this->rpc->search('hr.employee.public', [['id', '=', $this->employee]],
-            ['name', 'work_email', 'work_phone', 'job_title', 'department_id', 'company_id'], 'id', 1)[0] ?? [];
+        $groups = [
+            'permission-requests' => 'hr_holidays.group_hr_holidays_responsible',
+            'permission-expenses' => 'hr_expense.group_hr_expense_team_approver',
+            'permission-people' => 'hr.group_hr_user',
+        ];
+        return array_map(fn(string $group): array => ['res.users', 'has_group', [[$this->uid], $group], []], $groups);
+    }
+
+    public static function permissionValues(array $reads): array
+    {
+        return ['requests' => (bool) $reads['permission-requests'],
+            'expenses' => (bool) $reads['permission-expenses'], 'people' => (bool) $reads['permission-people']];
+    }
+
+    public function profileRead(): array
+    {
+        return ['hr.employee.public', 'search_read', [[['id', '=', $this->employee]]], [
+            'fields' => ['name', 'work_email', 'work_phone', 'job_title', 'department_id', 'company_id'],
+            'order' => 'id', 'limit' => 1,
+        ]];
     }
 
     public function personalDomain(): array
@@ -155,11 +164,16 @@ final class Hr
 
     public function firstPage(string $kind, array $domain, string $sort): array
     {
-        [$total, $rows] = $this->rpc->readTogether([
-            [self::MODELS[$kind], 'search_count', [$domain], []],
-            $this->recordsRead($kind, $domain, $sort, 25),
-        ]);
-        return [(int) $total, $this->withLeaveTypeAlias($rows)];
+        $results = $this->rpc->readTogether($this->firstPageReads($kind, $domain, $sort));
+        return [(int) $results['total'], $this->withLeaveTypeAlias($results['rows'])];
+    }
+
+    public function firstPageReads(string $kind, array $domain, string $sort): array
+    {
+        return [
+            'total' => [self::MODELS[$kind], 'search_count', [$domain], []],
+            'rows' => $this->recordsRead($kind, $domain, $sort, 25),
+        ];
     }
 
     private function recordsRead(string $kind, array $domain, string $sort, int $limit, int $offset = 0): array
@@ -223,6 +237,13 @@ final class Hr
     public function categories(): array
     {
         return $this->rpc->all('product.product', [['can_be_expensed', '=', true]], ['name', 'display_name', 'standard_price']);
+    }
+
+    public function categoryRead(): array
+    {
+        return ['product.product', 'search_read', [[['can_be_expensed', '=', true]]], [
+            'fields' => ['name', 'display_name', 'standard_price'], 'order' => 'id asc', 'limit' => 250,
+        ]];
     }
 
     private function usableType(int $type, bool $allocation): array
@@ -379,9 +400,19 @@ final class Hr
         return $attachment;
     }
 
+    public function expenseDetails(int $id): array
+    {
+        return ['expense' => $this->expense($id), 'files' => $this->expenseFiles($id)];
+    }
+
     public function attachments(int $expense, ?int $attachment = null): array
     {
         $this->expense($expense);
+        return $this->expenseFiles($expense, $attachment);
+    }
+
+    private function expenseFiles(int $expense, ?int $attachment = null): array
+    {
         $domain = [['res_model', '=', 'hr.expense'], ['res_id', '=', $expense], ['type', '=', 'binary'], ['res_field', '=', false]];
         $fields = ['name', 'mimetype', 'file_size'];
         if ($attachment) {
@@ -454,18 +485,33 @@ final class Hr
         return $rows;
     }
 
-    public function dashboard(DateTimeImmutable $month): array
+    public function dashboardReads(DateTimeImmutable $month): array
     {
         $personal = $this->personalDomain();
-        $pending = 0;
-        $activity = [];
         $calls = [];
         foreach (self::MODELS as $kind => $model) {
             $calls[$kind . '-count'] = [$model, 'search_count', [[...$personal, ['state', 'in', self::pending($kind)]]], []];
             $calls[$kind] = $this->recordsRead($kind, $personal, 'activity', 6);
         }
         $calls['mad'] = ['res.currency', 'search_read', [[['name', '=', 'MAD']]], ['fields' => ['name'], 'order' => 'id', 'limit' => 1]];
-        $initial = $this->rpc->readTogether($calls);
+        $calls['monthly-expenses'] = ['hr.expense', 'search_read', [$this->monthlyExpenseDomain($month)], [
+            'fields' => ['date', 'total_amount_currency', 'account_move_id', 'state', 'payment_mode'],
+            'order' => 'id asc', 'limit' => 250,
+        ]];
+        return $calls;
+    }
+
+    private function monthlyExpenseDomain(DateTimeImmutable $month): array
+    {
+        return [...$this->personalDomain(), ['date', '>=', $month->format('Y-m-d')],
+            ['date', '<', $month->modify('+1 month')->format('Y-m-d')], ['currency_id.name', '=', 'MAD'],
+            ['state', 'not in', ['draft', 'refused']]];
+    }
+
+    public function dashboard(DateTimeImmutable $month, array $initial): array
+    {
+        $pending = 0;
+        $activity = [];
         foreach (self::MODELS as $kind => $model) {
             $pending += (int) $initial[$kind . '-count'];
             foreach ($this->withLeaveTypeAlias($initial[$kind]) as $record) {
@@ -478,9 +524,12 @@ final class Hr
         $reimbursed = 0.0;
         $mad = $initial['mad'][0] ?? null;
         if ($mad) {
-            $expenses = $this->rpc->all('hr.expense', [...$personal, ['date', '>=', $month->format('Y-m-d')],
-                ['date', '<', $month->modify('+1 month')->format('Y-m-d')], ['currency_id', '=', $mad['id']],
-                ['state', 'not in', ['draft', 'refused']]], self::FIELDS['expenses']);
+            $expenses = $initial['monthly-expenses'];
+            if (count($expenses) === 250) {
+                array_push($expenses, ...$this->rpc->all('hr.expense',
+                    [...$this->monthlyExpenseDomain($month), ['id', '>', (int) end($expenses)['id']]],
+                    ['date', 'total_amount_currency', 'account_move_id', 'state', 'payment_mode']));
+            }
             $moves = [];
             foreach ($expenses as $expense) {
                 $amount += $expense['total_amount_currency'];

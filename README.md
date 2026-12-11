@@ -119,6 +119,14 @@ Consulter l’état du lien avec Odoo et demander de l’aide à l’administrat
 
 </details>
 
+## Navigation rapide
+
+- Nexora regroupe les lectures Odoo indépendantes pour accélérer l’affichage. À la première visite, les données restent chargées directement depuis Odoo.
+- En revenant dans le même onglet sur Accueil, Congés, Dépenses ou Allocations, Nexora peut afficher les dernières données confirmées avec leur heure, puis les remplacer par les données fraîches. L’aperçu expire après deux minutes, reste uniquement en mémoire et ne permet aucune action.
+- La soumission et la validation continuent de passer par Odoo. Le cache ne s’applique pas à l’espace RH, ni aux formulaires et justificatifs.
+- Mesures locales dans Brave, à titre indicatif : aperçu disponible en 19 à 34 ms sur les retours mesurés avec un cache ; contenu frais en 1,1 à 3,6 s sur les essais chronométrés. Ces délais ne sont pas garantis.
+
+
 ## Installation sous Windows
 
 1. Utilisez une instance **Odoo Online** autorisant les appels JSON-RPC externes, ou une instance Odoo existante. Activez Employés, Congés et Notes de frais. Aucun Odoo ni PostgreSQL local n’est nécessaire avec Odoo Online. Portail testé sur Odoo 20.
