@@ -2,6 +2,123 @@
 
 Portail employé PHP–Odoo pour une présentation à l’ENSA El Jadida. Il permet de consulter et demander des congés et allocations, de déclarer des frais, de retrouver les justificatifs et de traiter les demandes depuis l’espace RH.
 
+## Aperçu des interfaces
+
+Captures du portail **Nexora HR — Sakura Edition**, prises avec des **données fictives**. Le dépôt contient le code source ; il ne constitue pas une démonstration hébergée.
+
+- [Connexion](#connexion) · [Accueil](#accueil) · [Congés](#congés) · [Dépenses](#dépenses) · [Allocations](#allocations) · [Espace RH](#espace-rh)
+- [Interfaces complémentaires](#interfaces-complémentaires)
+
+### Accueil
+
+La jauge inspirée de l’ensō donne le solde de congés en jours. Le graphique regroupe les dépenses en MAD du mois choisi. Accéder au calendrier, aux échéances et à l’activité récente.
+
+![Interface Accueil de Nexora HR](docs/screenshots/dashboard.jpg)
+
+### Connexion
+
+S’identifier avec un compte interne Odoo et un mot de passe autorisé pour le RPC ou une clé API individuelle. Aucun menu privé ne s’affiche avant la connexion.
+
+![Interface Connexion de Nexora HR](docs/screenshots/login.jpg)
+
+### Congés
+
+Consulter le solde et le calendrier. Pour une nouvelle demande, choisir le type et les dates, vérifier la durée calculée par Odoo, puis envoyer.
+
+![Interface Congés de Nexora HR](docs/screenshots/leaves.jpg)
+
+### Dépenses
+
+Créer une note avec sa catégorie, son montant ou sa quantité et son justificatif. Enregistrer le brouillon, puis le soumettre depuis la fiche de détail.
+
+![Interface Dépenses de Nexora HR](docs/screenshots/expenses.jpg)
+
+### Allocations
+
+Choisir le type de congé, le nombre de jours et le motif. L’historique et les compteurs décrivent les demandes de la page affichée.
+
+![Interface Allocations de Nexora HR](docs/screenshots/allocations.jpg)
+
+### Espace RH
+
+Filtrer les demandes accessibles par catégorie et selon les droits du compte Odoo. Les personnes habilitées peuvent approuver ou refuser les demandes en attente.
+
+![Interface Espace RH de Nexora HR](docs/screenshots/hr.jpg)
+
+### Interfaces complémentaires
+
+<details>
+<summary>Détail d’une dépense</summary>
+
+Lire le statut, télécharger le justificatif ou soumettre le brouillon.
+
+![Interface Détail d’une dépense de Nexora HR](docs/screenshots/expense.jpg)
+
+</details>
+
+<details>
+<summary>Profil</summary>
+
+Consulter les informations de sa fiche employé Odoo.
+
+![Interface Profil de Nexora HR](docs/screenshots/profile.jpg)
+
+</details>
+
+<details>
+<summary>Notifications</summary>
+
+Retrouver les décisions récentes et marquer les notifications comme lues.
+
+![Interface Notifications de Nexora HR](docs/screenshots/notices.jpg)
+
+</details>
+
+<details>
+<summary>Rapports RH</summary>
+
+Analyser les demandes filtrées par statut et les exporter en PDF ou Excel.
+
+![Interface Rapports RH de Nexora HR](docs/screenshots/reports.jpg)
+
+</details>
+
+<details>
+<summary>Collaborateurs</summary>
+
+Rechercher les collaborateurs visibles selon les droits Odoo.
+
+![Interface Collaborateurs de Nexora HR](docs/screenshots/people.jpg)
+
+</details>
+
+<details>
+<summary>Recherche</summary>
+
+Retrouver congés, dépenses et allocations à partir de leur contenu.
+
+![Interface Recherche de Nexora HR](docs/screenshots/search.jpg)
+
+</details>
+
+<details>
+<summary>Apparence</summary>
+
+Choisir clair, sombre ou suivre le système.
+
+![Interface Apparence de Nexora HR](docs/screenshots/settings.jpg)
+
+</details>
+
+<details>
+<summary>Aide</summary>
+
+Consulter l’état du lien avec Odoo et demander de l’aide à l’administrateur.
+
+![Interface Aide de Nexora HR](docs/screenshots/help.jpg)
+
+</details>
+
 ## Installation sous Windows
 
 1. Utilisez une instance **Odoo Online** autorisant les appels JSON-RPC externes, ou une instance Odoo existante. Activez Employés, Congés et Notes de frais. Aucun Odoo ni PostgreSQL local n’est nécessaire avec Odoo Online. Portail testé sur Odoo 20.
