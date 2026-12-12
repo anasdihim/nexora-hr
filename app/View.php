@@ -223,13 +223,18 @@ function emptyState(string $glyph, string $message): void
     echo '<div class="empty">' . icon($glyph) . '<p>' . h($message) . '</p></div>';
 }
 
+function balanceUnit(array $metrics): string
+{
+    return ($metrics['unit_of_measure'] ?? $metrics['request_unit'] ?? 'day') === 'hour' ? 'h' : 'j';
+}
+
 function balanceTotals(array $balances): array
 {
     $remaining = $used = 0.0;
     $available = false;
     foreach ($balances as $balance) {
         $metrics = $balance[1] ?? [];
-        if (($metrics['request_unit'] ?? '') === 'hour') {
+        if (balanceUnit($metrics) === 'h') {
             continue;
         }
         $remaining += (float) ($metrics['remaining_leaves'] ?? 0);
@@ -454,7 +459,7 @@ function personalView(string $page, array $data, array $filter, DateTimeImmutabl
         ?>
         <?php if (!empty($data['balances'])): ?><div class="balances" aria-label="Soldes par type">
             <?php foreach ($data['balances'] as $balance): $metrics = $balance[1]; ?>
-                <span><?= h($balance[0]) ?> <strong><?= h(decimal((float) $metrics['remaining_leaves']) . ($metrics['request_unit'] === 'hour' ? ' h' : ' j')) ?></strong></span>
+                <span><?= h($balance[0]) ?> <strong><?= h(decimal((float) ($metrics['remaining_leaves'] ?? 0)) . ' ' . balanceUnit($metrics)) ?></strong></span>
             <?php endforeach; ?>
         </div><?php endif; ?>
     <?php else: ?><?php personalKpis($page, $data['rows'] ?? []); ?>
@@ -465,7 +470,7 @@ function personalView(string $page, array $data, array $filter, DateTimeImmutabl
             <section class="panel">
                 <div class="panel-heading"><h2><?= h(['leaves' => 'Historique de mes demandes', 'expenses' => 'Mes notes de frais', 'allocations' => 'Historique des allocations'][$page]) ?></h2></div>
                 <?php filterView($page, $page, $filter, $data); ?>
-                <?php recordsTable($page, $data['rows'] ?? [], false); ?>
+                <?php recordsTable($page, $data['rows'] ?? [], false, true, $page === 'leaves'); ?>
                 <?php pagination($page, $filter, $data); ?>
             </section>
         </div>
@@ -528,7 +533,7 @@ function pagination(string $page, array $filter, array $data): void
     </nav><?php
 }
 
-function recordsTable(string $kind, array $rows, bool $management, bool $actions = true): void
+function recordsTable(string $kind, array $rows, bool $management, bool $actions = true, bool $personalLeaveActions = false): void
 {
     if (!$rows) {
         emptyState('inbox', 'Aucune demande ne correspond à ces critères.');
@@ -540,7 +545,7 @@ function recordsTable(string $kind, array $rows, bool $management, bool $actions
         <th><?= $kind === 'expenses' ? 'Date' : 'Période' ?></th><th>Demande</th>
         <th><?= $kind === 'expenses' ? 'Montant' : 'Durée' ?></th>
         <?php if (!$management): ?><th><?= $kind === 'expenses' ? 'Catégorie' : 'Motif' ?></th><?php endif; ?>
-        <th>Statut</th><?php if ($actions && ($management || $kind === 'expenses')): ?><th>Actions</th><?php endif; ?>
+        <th>Statut</th><?php if ($actions && ($management || $kind === 'expenses' || $personalLeaveActions)): ?><th>Actions</th><?php endif; ?>
     </tr></thead><tbody>
     <?php foreach ($rows as $row): ?>
         <tr>
@@ -551,7 +556,21 @@ function recordsTable(string $kind, array $rows, bool $management, bool $actions
             <?php if (!$management): ?><td><?= h($kind === 'expenses' ? recordName($row['product_id']) : (($row['notes'] ?? $row['name']) ?: '—')) ?></td><?php endif; ?>
             <td><?= status($row['state']) ?></td>
             <?php if ($actions && $management): ?><td>
-                <?php if (in_array($row['state'], Hr::pending($kind), true)): ?><?php decisionForm($kind, (int) $row['id']); ?><?php else: ?>—<?php endif; ?>
+                <?php if (in_array($row['state'], Hr::pending($kind), true)): ?><?php decisionForm($kind, (int) $row['id']); ?>
+                <?php elseif ($row['state'] === 'validate' && (($kind === 'leaves' && ($row['can_back_to_approve'] ?? false) === true)
+                    || ($kind === 'allocations' && Hr::unusedAllocation($row)))): ?>
+                    <?php decisionForm($kind, (int) $row['id'], true); ?>
+                <?php else: ?>-<?php endif; ?>
+            </td><?php elseif ($actions && $personalLeaveActions && $kind === 'leaves'): ?><td>
+                <?php if ($row['state'] === 'validate' && ($row['can_cancel'] ?? false) === true): ?>
+                    <details class="decision"><summary class="button refuse"><?= icon('x') ?>Annuler</summary>
+                        <form method="post" action="<?= h(url('leaves')) ?>" data-busy>
+                            <?= csrfField() ?><input name="action" type="hidden" value="cancel-leave"><input name="id" type="hidden" value="<?= h($row['id']) ?>">
+                            <label>Motif<input name="reason" maxlength="500" required></label>
+                            <button class="button refuse" type="submit">Confirmer l'annulation</button>
+                        </form>
+                    </details>
+                <?php else: ?>-<?php endif; ?>
             </td><?php elseif ($actions && $kind === 'expenses'): ?><td><a class="text-link" href="<?= h(url('expense', ['id' => $row['id']])) ?>">Détails <?= icon('arrow-right') ?></a></td><?php endif; ?>
         </tr>
     <?php endforeach; ?>
@@ -559,10 +578,17 @@ function recordsTable(string $kind, array $rows, bool $management, bool $actions
     <?php
 }
 
-function decisionForm(string $kind, int $id): void
+function decisionForm(string $kind, int $id, bool $undo = false): void
 {
     $fields = csrfField() . '<input name="action" type="hidden" value="decision"><input name="kind" type="hidden" value="' . h($kind) . '"><input name="id" type="hidden" value="' . h($id) . '">';
-    ?><div class="decision">
+    if ($undo): ?>
+        <details class="decision"><summary class="button refuse"><?= icon('x') ?><?= $kind === 'leaves' ? 'Renvoyer pour approbation' : 'Refuser' ?></summary>
+            <form method="post" action="<?= h(url('hr', ['kind' => $kind])) ?>" data-busy><?= $fields ?>
+                <button name="decision" value="<?= $kind === 'leaves' ? 'reopen' : 'undo' ?>" class="button refuse" type="submit"><?= $kind === 'leaves' ? 'Confirmer le retour en attente' : 'Confirmer le refus' ?></button>
+            </form>
+        </details>
+        <?php return; endif; ?>
+    <div class="decision">
         <form method="post" action="<?= h(url('hr', ['kind' => $kind])) ?>" data-busy><?= $fields ?><button name="decision" value="approve" class="button approve" type="submit"><?= icon('check') ?>Approuver</button></form>
         <?php if ($kind === 'expenses'): ?>
             <details><summary class="button refuse"><?= icon('x') ?>Refuser</summary>

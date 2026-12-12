@@ -25,6 +25,8 @@ S’identifier avec un compte interne Odoo et un mot de passe autorisé pour le 
 
 Consulter le solde et le calendrier. Pour une nouvelle demande, choisir le type et les dates, vérifier la durée calculée par Odoo, puis envoyer.
 
+Un salarié peut annuler son propre congé validé si Odoo le permet. Nexora demande un motif et affiche ensuite le statut « Annulé ».
+
 ![Interface Congés de Nexora HR](docs/screenshots/leaves.jpg)
 
 ### Dépenses
@@ -42,6 +44,8 @@ Choisir le type de congé, le nombre de jours et le motif. L’historique et les
 ### Espace RH
 
 Filtrer les demandes accessibles par catégorie et selon les droits du compte Odoo. Les personnes habilitées peuvent approuver ou refuser les demandes en attente.
+
+Selon les droits Odoo, les RH peuvent renvoyer un congé validé en attente d’approbation. Une allocation validée est refusable seulement si son solde est inutilisé. Une dépense approuvée ne peut être ni refusée, ni annulée, ni supprimée depuis le portail.
 
 ![Interface Espace RH de Nexora HR](docs/screenshots/hr.jpg)
 

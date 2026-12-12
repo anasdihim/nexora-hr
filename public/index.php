@@ -120,6 +120,10 @@ try {
                     $hr->createLeave($_POST, $_FILES['receipt'] ?? []);
                     $_SESSION['flash'] = 'Votre demande de congé a été enregistrée dans Odoo.';
                     redirect('leaves');
+                case 'cancel-leave':
+                    $hr->cancelOwnLeave(idInput(field($_POST, 'id')), $_POST);
+                    $_SESSION['flash'] = 'Votre congé a été annulé dans Odoo.';
+                    redirect('leaves', ['status' => 'cancel']);
                 case 'allocation':
                     $hr->createAllocation($_POST);
                     $_SESSION['flash'] = 'Votre demande d’allocation a été enregistrée dans Odoo.';
@@ -137,7 +141,7 @@ try {
                     $kind = field($_POST, 'kind');
                     $hr->decide($kind, idInput(field($_POST, 'id')), field($_POST, 'decision'), $_POST);
                     $_SESSION['flash'] = 'Votre décision a été enregistrée dans Odoo.';
-                    redirect('hr', ['kind' => $kind, 'status' => 'pending']);
+                    redirect('hr', ['kind' => $kind, 'status' => field($_POST, 'decision') === 'undo' ? 'refuse' : 'pending']);
                 case 'read-notices':
                     noticesSeen($hr, $hr->notices(), true);
                     redirect('notices');
@@ -296,7 +300,7 @@ try {
         if ($exception->kind === 'network') {
             $connection = 'offline';
         }
-        if (in_array($exception->kind, ['network', 'version', 'config'], true)) {
+        if (in_array($exception->kind, ['network', 'version', 'config', 'rate_limit'], true)) {
             http_response_code(503);
         } elseif ($exception->kind === 'auth') {
             http_response_code(401);

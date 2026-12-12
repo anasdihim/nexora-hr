@@ -7,7 +7,7 @@ use RuntimeException;
 
 final class OdooError extends RuntimeException
 {
-    public function __construct(public readonly string $kind, string $message)
+    public function __construct(public readonly string $kind, string $message, public readonly int $retryAfter = 0)
     {
         parent::__construct($message);
     }
@@ -80,18 +80,33 @@ final class Odoo
 
     public function call(string $model, string $method, array $arguments = [], array $options = []): mixed
     {
-        return $this->request('object', 'execute_kw', $this->objectArguments($model, $method, $arguments, $options));
+        $args = $this->objectArguments($model, $method, $arguments, $options);
+        try {
+            return $this->request('object', 'execute_kw', $args);
+        } catch (OdooError $error) {
+            if (!self::isRead($model, $method) || $error->kind !== 'rate_limit' || $error->retryAfter > 2) {
+                throw $error;
+            }
+            sleep(max(1, $error->retryAfter));
+            return $this->request('object', 'execute_kw', $args);
+        }
+    }
+
+    private static function isRead(string $model, string $method): bool
+    {
+        return in_array($method, ['read', 'search_read', 'search_count', 'has_group', 'fields_get'], true)
+            || ($method === 'get_allocation_data_request' && in_array($model, ['hr.leave.type', 'hr.work.entry.type'], true));
     }
 
     /** Run independent reads together; never use this for RPC writes. */
     public function readTogether(array $calls, array $optional = []): array
     {
         $multi = $this->multi ??= curl_multi_init();
-        $pending = [];
+        $pending = $results = $delayed = [];
+        $retryAfter = 0;
         try {
             foreach ($calls as $key => [$model, $method, $arguments, $options]) {
-                if (!in_array($method, ['read', 'search_read', 'search_count', 'has_group'], true)
-                    && !($method === 'get_allocation_data_request' && in_array($model, ['hr.leave.type', 'hr.work.entry.type'], true))) {
+                if (!self::isRead($model, $method)) {
                     throw new \LogicException('Only Odoo reads may be batched.');
                 }
                 $curl = curl_init($this->url . '/jsonrpc');
@@ -104,24 +119,38 @@ final class Odoo
             }
 
             $this->runMulti($multi);
-            $results = [];
             foreach ($pending as $key => [$curl, $id]) {
                 try {
-                    $results[$key] = $this->decodeResponse($id, curl_multi_getcontent($curl),
-                        (int) curl_getinfo($curl, CURLINFO_RESPONSE_CODE));
+                    $results[$key] = $this->decodeTransfer($id, $curl);
                 } catch (OdooError $error) {
-                    if (!in_array($key, $optional, true) || !in_array($error->kind, ['access', 'rpc'], true)) {
+                    if ($error->kind === 'rate_limit' && $error->retryAfter <= 2) {
+                        $delayed[] = $key;
+                        $retryAfter = max(1, $retryAfter, $error->retryAfter);
+                    } elseif (!in_array($key, $optional, true) || !in_array($error->kind, ['access', 'rpc'], true)) {
                         throw $error;
                     }
                     $results[$key] = null;
                 }
             }
-            return $results;
         } finally {
             foreach ($pending as [$curl]) {
                 curl_multi_remove_handle($multi, $curl);
             }
         }
+        if ($delayed) {
+            sleep($retryAfter);
+            foreach ($delayed as $key) {
+                [$model, $method, $arguments, $options] = $calls[$key];
+                try {
+                    $results[$key] = $this->request('object', 'execute_kw', $this->objectArguments($model, $method, $arguments, $options));
+                } catch (OdooError $error) {
+                    if (!in_array($key, $optional, true) || !in_array($error->kind, ['access', 'rpc'], true)) {
+                        throw $error;
+                    }
+                }
+            }
+        }
+        return $results;
     }
 
     private function runMulti(\CurlMultiHandle $multi): void
@@ -191,8 +220,7 @@ final class Odoo
         }
         try {
             $this->runMulti($multi);
-            return $this->decodeResponse($id, curl_multi_getcontent($curl),
-                (int) curl_getinfo($curl, CURLINFO_RESPONSE_CODE));
+            return $this->decodeTransfer($id, $curl);
         } finally {
             curl_multi_remove_handle($multi, $curl);
         }
@@ -216,9 +244,16 @@ final class Odoo
         return $id;
     }
 
-    private function decodeResponse(string $id, mixed $response, int $status): mixed
+    private function decodeTransfer(string $id, \CurlHandle $curl): mixed
     {
+        $status = (int) curl_getinfo($curl, CURLINFO_RESPONSE_CODE);
+        if ($status === 429) {
+            $wait = defined('CURLINFO_RETRY_AFTER') ? (int) curl_getinfo($curl, CURLINFO_RETRY_AFTER) : 3;
+            throw new OdooError('rate_limit', 'Odoo limite temporairement les requêtes. Réessayez dans un instant.', max(0, $wait));
+        }
+        $response = curl_multi_getcontent($curl);
         if (!is_string($response) || $status < 200 || $status >= 300) {
+            error_log('Nexora HR: requete Odoo non aboutie (HTTP ' . $status . ').');
             throw new OdooError('network', 'Odoo est injoignable pour le moment. Réessayez après avoir vérifié la connexion.');
         }
         $body = json_decode($response, true);

@@ -16,11 +16,11 @@ final class Hr
 
     private const FIELDS = [
         'leaves' => ['name', 'state', 'employee_id', 'department_id', 'holiday_status_id', 'request_date_from',
-            'request_date_to', 'number_of_days', 'duration_display', 'write_date'],
+            'request_date_to', 'number_of_days', 'duration_display', 'can_cancel', 'can_back_to_approve', 'write_date'],
         'expenses' => ['name', 'state', 'employee_id', 'department_id', 'product_id', 'date', 'currency_id',
             'total_amount_currency', 'payment_mode', 'account_move_id', 'write_date'],
         'allocations' => ['name', 'state', 'employee_id', 'department_id', 'holiday_status_id', 'date_from',
-            'date_to', 'duration_display', 'notes', 'write_date'],
+            'date_to', 'duration_display', 'notes', 'leaves_taken', 'write_date'],
     ];
 
     private bool $modernLeave = false;
@@ -294,14 +294,27 @@ final class Hr
     {
         $type = $this->usableType(idInput(field($input, 'type')), false);
         $values = $this->leaveValues($input, $type);
+        $changed = array_keys($values);
+        if ($this->modernLeave && $type['request_unit'] === 'half_day') {
+            if ($values['request_date_from'] === $values['request_date_to']) {
+                // Set the same selector as Odoo's single-day form.
+                $values['request_duration'] = $values['request_date_from_period'] === $values['request_date_to_period']
+                    ? $values['request_date_from_period'] : 'full';
+                $changed[] = 'request_duration';
+            } else {
+                // The type's onchange resets the boundary periods to AM/PM.
+                // With the type already selected, only the dates and periods changed.
+                $changed = ['request_date_from', 'request_date_to', 'request_date_from_period', 'request_date_to_period'];
+            }
+        }
         $fields = (object) array_fill_keys([...array_keys($values), 'duration_display', 'number_of_days', 'number_of_hours'], new \stdClass());
-        $reply = $this->rpc->call('hr.leave', 'onchange', [[], $values, ['request_date_from', 'request_date_to'], $fields],
+        $reply = $this->rpc->call('hr.leave', 'onchange', [[], $values, $changed, $fields],
             ['context' => ['employee_id' => $this->employee, 'default_employee_id' => $this->employee]]);
         $result = $reply['value'] ?? [];
-        if (isset($result['number_of_days'])) {
-            return $type['request_unit'] === 'hour'
-                ? decimal((float) ($result['number_of_hours'] ?? 0)) . ' h'
-                : decimal((float) $result['number_of_days']) . ' j';
+        $unit = $type['request_unit'] === 'hour' ? 'h' : 'j';
+        $number = $result[$unit === 'h' ? 'number_of_hours' : 'number_of_days'] ?? null;
+        if (is_numeric($number)) {
+            return decimal((float) $number) . ' ' . $unit;
         }
         return 'Durée calculée par Odoo à l’enregistrement';
     }
@@ -428,16 +441,49 @@ final class Hr
         return $rows;
     }
 
+    public static function unusedAllocation(array $row): bool
+    {
+        $used = $row['leaves_taken'] ?? null;
+        return is_numeric($used) && (float) $used === 0.0;
+    }
+
     public function decide(string $kind, int $id, string $decision, array $input): void
     {
-        if (!isset(self::MODELS[$kind]) || !in_array($decision, ['approve', 'refuse'], true)
+        if (!isset(self::MODELS[$kind]) || !in_array($decision, ['approve', 'refuse', 'undo', 'reopen'], true)
             || !$this->permissions()[$kind === 'expenses' ? 'expenses' : 'requests']) {
             throw new Forbidden('Vous ne pouvez pas traiter ce type de demande.');
         }
-        $domain = $this->domain($kind, ['status' => 'pending'], false);
-        $records = $this->rpc->search(self::MODELS[$kind], [...$domain, ['id', '=', $id]], ['state'], 'id', 1);
-        if (!$records) {
+        $undo = $decision === 'undo';
+        $reopen = $decision === 'reopen';
+        if (($reopen && $kind !== 'leaves') || ($undo && $kind === 'leaves')) {
+            throw new Forbidden('Cette action ne correspond pas à la demande.');
+        }
+        $afterApproval = $undo || $reopen;
+        if ($undo && $kind === 'expenses') {
+            throw new InputError('Une dépense validée ne peut pas être annulée ni refusée.');
+        }
+        $domain = $this->domain($kind, ['status' => $afterApproval ? 'validate' : 'pending'], false);
+        $fields = $reopen ? ['state', 'can_back_to_approve'] : ($undo ? ['state', 'leaves_taken'] : ['state']);
+        $records = $this->rpc->search(self::MODELS[$kind], [...$domain, ['id', '=', $id]], $fields, 'id', 1);
+        if (!in_array($records[0]['state'] ?? null, $afterApproval ? ['validate'] : self::pending($kind), true)) {
             throw new Missing('La demande a déjà été traitée ou n’est pas accessible.');
+        }
+        if ($reopen) {
+            if (($records[0]['can_back_to_approve'] ?? false) !== true) {
+                throw new InputError('Odoo ne permet pas de renvoyer ce congé pour approbation.');
+            }
+            $this->rpc->call('hr.leave', 'action_back_to_approval', [[$id]]);
+            $scope = [...$this->domain('leaves', [], false), ['id', '=', $id]];
+            if (($this->rpc->search('hr.leave', $scope, ['state'], 'id', 1)[0]['state'] ?? null) !== 'confirm') {
+                throw new InputError("Odoo n'a pas confirmé le retour en attente. Vérifiez le statut.");
+            }
+            return;
+        }
+        if ($undo && $kind === 'allocations') {
+            if (!self::unusedAllocation($records[0])) {
+                throw new InputError('Refus impossible : le solde est utilisé ou sa consommation ne peut pas être vérifiée.');
+            }
+            $decision = 'refuse';
         }
         if ($kind === 'expenses' && $decision === 'refuse') {
             $reason = textInput($input, 'reason', 500);
@@ -454,6 +500,26 @@ final class Hr
         if (is_array($action) && ($action['type'] ?? '') === 'ir.actions.act_window') {
             throw new InputError('Odoo demande une confirmation dans son interface. Ouvrez la demande dans Odoo.');
         }
+    }
+
+    public function cancelOwnLeave(int $id, array $input): void
+    {
+        $scope = [...$this->personalDomain(), ['id', '=', $id]];
+        $leave = $this->rpc->search('hr.leave', $scope, ['state', 'can_cancel'], 'id', 1)[0] ?? null;
+        if (!$leave) {
+            throw new Missing("Ce congé n'est pas accessible.");
+        }
+        if ($leave['state'] !== 'validate' || ($leave['can_cancel'] ?? false) !== true) {
+            throw new InputError('Odoo ne permet pas d’annuler ce congé.');
+        }
+        $reason = textInput($input, 'reason', 500);
+        $action = $this->rpc->call('hr.leave', 'action_cancel', [[$id]]);
+        if (($action['res_model'] ?? '') !== 'hr.holidays.cancel.leave'
+            || (int) ($action['context']['default_leave_id'] ?? 0) !== $id) {
+            throw new InputError("Odoo ne propose pas cette annulation dans le portail. Consultez la demande dans Odoo.");
+        }
+        $wizard = $this->rpc->create('hr.holidays.cancel.leave', ['leave_id' => $id, 'reason' => $reason]);
+        $this->rpc->call('hr.holidays.cancel.leave', 'action_cancel_leave', [[$wizard]]);
     }
 
     public function calendarRead(): array
